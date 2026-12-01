@@ -1,0 +1,5 @@
+[wokwi]
+version = 1
+firmware = '.pio/build/nucleo_c031c6/firmware.elf'
+elf = '.pio/build/nucleo_c031c6/firmware.elf'
+rfc2217ServerPort = 4000
