@@ -1,42 +1,66 @@
 #include "stm32c0xx_hal.h"
 #include "ring_buf.h"
 #include <string.h>
+#include <stdio.h>
 
+
+// -------------------------- Global HAL handle for USART2, rb, 1bv ---------------------
+
+// this is where HAL writes each arriving byte before firing our callback
 UART_HandleTypeDef huart2;
-ring_buf_t rx_rb;
-uint8_t rx_byte;  // 1-byte DMA/ISR landing spot
+ring_buf_t rx_rb; // receiving c. buffer (data in)
+uint8_t rx_byte;  // 1-byte DMA/ISR landing spot for HAL UART interrupt
 
+// -------------------------- FUNCTIONS ----------------------
 void SystemClock_Config(void);
 static void MX_USART2_UART_Init(void);
 
 int main(void) {
-    HAL_Init();
-    SystemClock_Config();
-    MX_USART2_UART_Init();
 
-    rb_init(&rx_rb);
+    HAL_Init(); // initialize HAL (set up 1ms systick, flash prefetch)
+    SystemClock_Config(); // configure CPU clock (HSI)
+    MX_USART2_UART_Init(); // config PA2/PA3 and USART2 at 115200 baud (port A, pins 2,3) [TX, RX]
 
-    // Send boot banner over UART
+    rb_init(&rx_rb); // initialise ring buffer instance before enabling rx interrupts
+
+    // send blocking boot banner over UART
     const char *msg = "STM32 Telemetry Engine Ready!\r\n";
     HAL_UART_Transmit(&huart2, (uint8_t *)msg, strlen(msg), 100);
 
-    // Arm non-blocking 1-byte RX interrupt
+    // arm non-blocking 1-byte RX interrupt - tell us when 1 byte arrives
     HAL_UART_Receive_IT(&huart2, &rx_byte, 1);
 
-    uint8_t popped;
+        uint8_t popped;
+    char line_buf[64];
+    uint8_t line_idx = 0;
+
     while (1) {
-        // Consumer loop: drain ring buffer without blocking
         if (rb_pop(&rx_rb, &popped)) {
+            // 1. Echo each keystroke so you can see what you're typing
             HAL_UART_Transmit(&huart2, &popped, 1, 10);
+
+            // 2. When Enter is pressed, print a full confirmation line
+            if (popped == '\r' || popped == '\n') {
+                if (line_idx > 0) {
+                    line_buf[line_idx] = '\0';  // Null-terminate C string
+                    char reply[96];
+                    int len = snprintf(reply, sizeof(reply), "\r\n[STM32 ACK]: %s\r\n", line_buf);
+                    HAL_UART_Transmit(&huart2, (uint8_t *)reply, len, 100);
+                    line_idx = 0;  // Reset for next line
+                }
+            } else if (line_idx < sizeof(line_buf) - 1) {
+                line_buf[line_idx++] = (char)popped;
+            }
         }
     }
+
 }
 
-// Producer ISR callback: runs when 1 byte arrives on USART2
+// producer ISR callback: runs when 1 byte arrives on USART2
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART2) {
         rb_push(&rx_rb, rx_byte);
-        HAL_UART_Receive_IT(&huart2, &rx_byte, 1);  // Re-arm immediately
+        HAL_UART_Receive_IT(&huart2, &rx_byte, 1);  // re-arm immediately
     }
 }
 
@@ -78,18 +102,5 @@ static void MX_USART2_UART_Init(void) {
 }
 
 void SystemClock_Config(void) {
-    RCC_OscInitTypeDef RCC_OscInitStruct = {0};
-    RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
-
-    RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-    RCC_OscInitStruct.HSIState = RCC_HSI_ON;
-    RCC_OscInitStruct.HSIDiv = RCC_HSI_DIV1;
-    RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
-    HAL_RCC_OscConfig(&RCC_OscInitStruct);
-
-    RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1;
-    RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
-    RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
-    RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
-    HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_1);
+   SystemCoreClockUpdate();
 }
